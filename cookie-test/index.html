@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shared Browser Test</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 16px; max-width: 760px; }
+  button { font: inherit; padding: 6px 12px; margin: 4px 4px 4px 0; }
+  pre { background: #f2f2f2; padding: 12px; white-space: pre-wrap; word-break: break-all; }
+  h2 { margin-top: 24px; font-size: 18px; }
+</style>
+</head>
+<body>
+<h1>Shared Browser Test</h1>
+<p>Bot name: <input id="bot" placeholder="A or B" size="6"></p>
+
+<h2>1. Write (Bot A)</h2>
+<button onclick="setPersistent()">Set persistent cookie</button>
+<button onclick="setSession()">Set session cookie</button>
+<button onclick="setLocal()">Set localStorage</button>
+<button onclick="setIndexedDB()">Set IndexedDB</button>
+<button onclick="broadcast()">Send BroadcastChannel message</button>
+
+<h2>2. Read (Bot B)</h2>
+<button onclick="render()">Refresh results</button>
+<pre id="out"></pre>
+
+<h2>BroadcastChannel messages received on this page</h2>
+<pre id="bc">(none yet: keep this page open while the other Bot sends)</pre>
+
+<script>
+  const stamp = () => `${document.getElementById("bot").value || "?"}@${new Date().toISOString()}`;
+
+  function setPersistent() {
+    document.cookie = `persist=${encodeURIComponent(stamp())}; path=/; max-age=86400; SameSite=Lax`;
+    render();
+  }
+  function setSession() {
+    // No max-age / expires: Chrome keeps it in memory only, never on disk.
+    document.cookie = `sess=${encodeURIComponent(stamp())}; path=/; SameSite=Lax`;
+    render();
+  }
+  function setLocal() {
+    localStorage.setItem("local", stamp());
+    render();
+  }
+
+  function openDb() {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open("shared-browser-test", 1);
+      req.onupgradeneeded = () => req.result.createObjectStore("kv");
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+  async function setIndexedDB() {
+    const db = await openDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction("kv", "readwrite");
+      tx.objectStore("kv").put(stamp(), "value");
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+    render();
+  }
+  async function readIndexedDB() {
+    try {
+      const db = await openDb();
+      const value = await new Promise((resolve, reject) => {
+        const req = db.transaction("kv").objectStore("kv").get("value");
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      db.close();
+      return value ?? "(none)";
+    } catch (e) {
+      return `(error: ${e})`;
+    }
+  }
+
+  const channel = new BroadcastChannel("shared-browser-test");
+  const received = [];
+  channel.onmessage = e => {
+    received.push(`${new Date().toISOString()} got: ${e.data}`);
+    document.getElementById("bc").textContent = received.join("\n");
+  };
+  function broadcast() {
+    channel.postMessage(stamp());
+  }
+
+  async function render() {
+    const cookies = Object.fromEntries(
+      document.cookie.split("; ").filter(Boolean).map(c => {
+        const i = c.indexOf("=");
+        return [c.slice(0, i), decodeURIComponent(c.slice(i + 1))];
+      })
+    );
+    document.getElementById("out").textContent = [
+      `now:               ${new Date().toISOString()}`,
+      `persistent cookie: ${cookies.persist ?? "(none)"}`,
+      `session cookie:    ${cookies.sess ?? "(none)"}`,
+      `localStorage:      ${localStorage.getItem("local") ?? "(none)"}`,
+      `IndexedDB:         ${await readIndexedDB()}`,
+      `user agent:        ${navigator.userAgent}`,
+    ].join("\n");
+  }
+  render();
+</script>
+</body>
+</html>
